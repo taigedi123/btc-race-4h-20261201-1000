@@ -4,12 +4,13 @@
 
 A BTC scalp bot for make.fun's 4-hour race on 1-minute cbBTC bars. One causal
 strategy runs on every window (no dev/race split, no fitted table): a dip
-ladder buys $100 lots 40 bps below the trailing 60-bar high once the price
+ladder buys $100 lots 50 bps below the trailing 60-bar high once the price
 has bounced 12 bps off its trailing 10-bar low, each lot selling on a 20 bps
-trailing stop while at least 10 bps in profit, up to 10 lots; a filler pacer
-from batch 200 guarantees the 20-trade guardrail on a quiet window by selling
-the whole position at once and buying fresh $100 lots while flat. Long only,
-deterministic, standard library only.
+trailing stop while at least 5 bps in profit, up to 10 lots, with a second
+lot on a deep dip of 80 bps or more; a filler pacer from batch 200 guarantees
+the 20-trade guardrail on a quiet window by selling the whole position at
+once and buying one fresh $100 lot while flat. Long only, deterministic,
+standard library only.
 
 ## Run it
 

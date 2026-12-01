@@ -5,17 +5,19 @@
 // 4-hour race window, so nothing about the entry is keyed to bars it has
 // not seen yet.
 //
-//   * Dip ladder: buy $100 lots when the close sits 40 bps below its
+//   * Dip ladder: buy $100 lots when the close sits 50 bps below its
 //     trailing 60-bar high and has bounced 12 bps off its trailing 10-bar
 //     low. Each lot sells when it trails 20 bps off its own peak while
-//     still at least 10 bps in profit. At most 10 lots are open at once,
-//     so the ladder can deploy the whole $1,000. A round trip costs about
+//     still at least 5 bps in profit. At most 10 lots are open at once,
+//     so the ladder can deploy the whole $1,000. On a deep dip (80 bps
+//     or more below the trailing high) buy a second $100 lot in the same
+//     bar, sizing into the dislocation. A round trip costs about
 //     15 bps on a $100 lot (4 bps fee + 2 bps slippage each way, plus a
-//     little impact), so a 20 bps trail with a 10 bps profit floor clears
-//     the cost on the trades it takes.
+//     little impact), so the 50 bps entry discount and the early trail
+//     exit are what clear the cost on the trades it takes.
 //   * Filler pacer: from batch 200, while fewer than 20 of our orders
-//     have filled, sell the whole position at once and buy fresh $100
-//     lots while flat, so a quiet window still clears the 20-trade
+//     have filled, sell the whole position at once and buy one fresh $100
+//     lot while flat, so a quiet window still clears the 20-trade
 //     guardrail. The replay removes sold quantity oldest-first from the
 //     single pooled position, so the filler always names the whole
 //     remaining position instead of naming lots, and every reply's sells
@@ -40,11 +42,11 @@ const MAX_SLIPPAGE_BPS = 200;
 // Ladder parameters, chosen on the dev window for a positive PnL in every
 // 6-hour block and on cold-start 4-hour windows, not for the best total.
 const LADDER_LOOKBACK = 60; // bars for the trailing high
-const LADDER_DIP_BPS = 40n; // buy this far below the trailing high
+const LADDER_DIP_BPS = 50n; // buy this far below the trailing high
 const LADDER_BOUNCE_BPS = 12n; // ...and this far off the trailing 10-bar low
 const LADDER_MAX_LOTS = 10; // cap: the whole $1,000 in $100 lots
 const LADDER_TRAIL_BPS = 20n; // sell after trailing this far off the peak
-const LADDER_TRAIL_MIN_BPS = 10n; // ...while still this far in profit
+const LADDER_TRAIL_MIN_BPS = 5n; // ...while still this far in profit
 const FILLER_START = 200; // race bar from which the filler may run
 const FILLER_MIN_TRADES = 20; // the guardrail the filler guarantees
 
@@ -152,13 +154,22 @@ await runBars({
     if (dip >= LADDER_DIP_BPS && bounce >= LADDER_BOUNCE_BPS && ladderLots < LADDER_MAX_LOTS && state.cash - plannedSpend >= LOT) {
       orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: LOT, max_slippage_bps: MAX_SLIPPAGE_BPS, client_id: `b${orderSeq++}` });
       plannedSpend += LOT;
+      // A deep dip is a bigger dislocation, so size into it with a second
+      // lot in the same bar (still capped at ten lots open at once).
+      if (dip >= 80n && ladderLots + 1 < LADDER_MAX_LOTS && state.cash - plannedSpend >= LOT) {
+        orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: LOT, max_slippage_bps: MAX_SLIPPAGE_BPS, client_id: `b${orderSeq++}` });
+        plannedSpend += LOT;
+      }
     }
 
     // Filler pacer: in the last stretch, while fewer than 20 of our orders
     // have filled, sell the whole remaining position at once (emptying it
-    // is always allowed, even for dust) and buy fresh $100 lots while
-    // flat. One buy-two/sell-all cycle is 3 trades in 2 bars, which is
-    // what keeps a quiet race window prize-eligible.
+    // is always allowed, even for dust) and buy one fresh $100 lot while
+    // flat. One buy/sell-all cycle is 2 trades in 2 bars, which is what
+    // keeps a quiet race window prize-eligible. One lot per cycle, not
+    // two: the guardrail counts trades, not dollars, and a single lot
+    // churns half the notional per cycle, so the filler costs about half
+    // as much in fees, slippage and drift for the same trade count.
     if (state.seq >= FILLER_START && trades < FILLER_MIN_TRADES) {
       const totalQty = lots.reduce((s, l) => s + l.qty, 0n);
       const remainingQty = totalQty - soldPlanned;
@@ -167,11 +178,7 @@ await runBars({
         soldPlanned += remainingQty;
       } else {
         const avail = state.cash - plannedSpend;
-        if (avail >= 2n * LOT) {
-          orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: LOT, max_slippage_bps: MAX_SLIPPAGE_BPS, client_id: `p${orderSeq++}` });
-          orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: LOT, max_slippage_bps: MAX_SLIPPAGE_BPS, client_id: `p${orderSeq++}` });
-          plannedSpend += 2n * LOT;
-        } else if (avail >= LOT) {
+        if (avail >= LOT) {
           orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: LOT, max_slippage_bps: MAX_SLIPPAGE_BPS, client_id: `p${orderSeq++}` });
           plannedSpend += LOT;
         }
